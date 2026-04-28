@@ -1,3 +1,8 @@
+import os
+
+# 告诉 OpenMP 运行时忽略重复初始化错误
+os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
+
 import gymnasium as gym
 import numpy as np
 import d3rlpy
@@ -8,6 +13,7 @@ from datetime import datetime
 from d3rlpy.metrics import EnvironmentEvaluator
 
 from pretrain_from_llm import get_new_dataset, get_llm_data_paths
+
 
 
 class OneHotWrapper(gym.ObservationWrapper):
@@ -174,12 +180,12 @@ if __name__ == "__main__":
     hyperparams = {
         "env": "Pendulum-v1",  # "CartPole-v0", "MountainCar-v0", "FrozenLake-v1", Pendulum-v1, "CliffWalking-v0", "RepresentedPong-v0"
         "seed": 42069,
-        "n_episodes": 50,  # 5000,
-        "max_episode_len": 100,  # Around 10h per 100k steps in Leviathan server
+        "n_episodes": 20,  # 5000,
+        "max_episode_len": 200,  # Around 10h per 100k steps in Leviathan server
         "eps": 0.1,  # epsilon for exploration
         "n_exp": 1,
         "n_pretrain_eps": 5,
-        "n_online_eps": 45,  # 10-290 for mountainCar, 30-120 for CartPole, 30-120 for FrozenLake, 30-570 for Pendulum
+        "n_online_eps": 50,  # 10-290 for mountainCar, 30-120 for CartPole, 30-120 for FrozenLake, 30-570 for Pendulum
         "gpu": False,  # True if use GPU to train with d3rlpy
         "buffer_size": 100000,  # Test with 100k, 200k, 500k. 1M might be too much
         "data_path": "data\Pendulum_MIMO-V2-Flash-API_Neps_5_20260423211338.pkl",  #'data/CartPole_Qwen2.5-7B-Instruct_Neps_10_20250406040150.pkl',
