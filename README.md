@@ -1,11 +1,17 @@
-# 基于MiMo模型对LORO算法的复现
+# 基于Deepseek模型对LORO算法的复现
 
 本项目复现了论文Improving the Data-efficiency of ReinforcementLearning by Warm-starting with LLM（https://arxiv.org/abs/2505.10861）
+
+中有关pen
 
 代码参考自原项目地址
 https://github.com/duongnhatthang/LORO-legacy#
 
-##运行
+debug记录：
+【金山文档 | WPS云文档】 复现论文
+https://www.kdocs.cn/l/cnCBD49xBras
+
+## 运行
 
 conda新建虚拟环境，python = 3.10
 

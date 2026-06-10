@@ -17,28 +17,42 @@ import re
 
 # 配置你的 API
 client = openai.OpenAI(
-    api_key="mimo-api-key",
-    base_url="https://api.xiaomimimo.com/v1" # 例如硅基流动的地址
+    api_key=os.environ.get('DEEPSEEK_API_KEY'),
+    base_url="https://api.deepseek.com" # 例如硅基流动的地址
 )
 
-def get_action_via_api(prompt):
-    # 调用 MIMO 或其他模型
+def get_action_via_api(prompt, hyperparams):
+    # 调用 deepseek
     response = client.chat.completions.create(
-        model="mimo-v2-flash", # 或者 deepseek-reasoner
+        model="deepseek-v4-pro",
         messages=[{"role": "user", "content": prompt}],
-        temperature=0.7
+        temperature=hyperparams["generate/temperature"],
+        extra_body={"thinking": {"type": "disabled"}}
     )
     res_text = response.choices[0].message.content
     print(f"\n[LLM CoT]: {res_text}") # 打印思维链
     
     # 解析动作：论文要求动作在 < > 中，例如 <1.5>
-    match = re.search(r"<(.*?)>", res_text)
+    match = re.findall(r"<(.*?)>", res_text)
+
+
     if match:
         try:
-            return float(match.group(1))
-        except:
-            return 0.0
-    return 0.0
+            # 稳稳地提取思维链推导最后、最新给出的一个核心动作数值，并去除空格
+            torque = float(match[-1].strip())
+        except ValueError:
+            print(f"[Warning]: 解析文本 '{match[-1]}' 为 float 失败。默认返回 0.0")
+            torque = 0.0
+    else:
+        print("[Warning]: 未在模型回复中匹配到 <action> 格式。默认返回 0.0")
+        torque = 0.0
+        
+    # 【核心修改】依照原论文，必须将扭矩限制在 [-2.0, 2.0] 之间
+    if torque < -2.0 or torque > 2.0:
+        print(f"[Warning] Torque {torque} out of bounds. Clamping to [-2.0, 2.0]")
+        torque = max(-2.0, min(2.0, torque))
+        
+    return torque
 
 
 def get_agent(device, hyperparams):
@@ -96,9 +110,7 @@ def get_agent(device, hyperparams):
 
 if __name__ == "__main__":
     hyperparams = {
-        # "model_name": "deepseek-ai/DeepSeek-R1-Distill-Qwen-7B",
-        # "model_name": "Qwen/QwQ-32B",
-        "model_name": "MIMO-V2-Flash-API",
+        "model_name": "deepseek-v4-pro",
         "env": "Pendulum-v1",
         "lora/target_modules": [
             "q_proj",
@@ -120,10 +132,10 @@ if __name__ == "__main__":
         "n_episodes": 5,  # 5000, #CartPole: 50m for 1 eps (length 39) for 32B, 36m (31 steps) for 7B, 15-25 steps for rand. Pong: 5.5h for 1 episode (500 length) on 7B with CoT, 9h for 32B
         "generate/max_new_tokens": 300,
         "generate/do_sample": True,
-        "generate/top_p": 0.0,
+        "generate/top_p": 0.7,
         "generate/top_k": 0,
         "generate/temperature": 0.2,
-        "max_episode_len": 50,  # 200 for CartPole-v0, 500 for Pong, 200 for MountainCar (optimal 110), 50 for Pendulum
+        "max_episode_len": 200,  # 200 for CartPole-v0, 500 for Pong, 200 for MountainCar (optimal 110), 50 for Pendulum
         "eps": 0.0,  # 0.01,  # epsilon for exploration
         "SFT": False,
     }
@@ -150,8 +162,12 @@ if __name__ == "__main__":
             # --- 核心改装点：调用 API ---
             # 1. 把当前状态翻译成文字 Prompt
             prompt = agent.translate_observation(observation)
+
+            # 先把当前的 State 描述存下来，留着这一步执行完后记录到历史中
+            current_state_desc = agent.obs_translator.translate(observation)
+
             # 2. 通过 API 获取动作数值
-            action_val = get_action_via_api(prompt)
+            action_val = get_action_via_api(prompt, hyperparams)
             # 3. 封装成环境需要的格式
             action = np.array([action_val], dtype=np.float32)
 
@@ -160,6 +176,12 @@ if __name__ == "__main__":
             done = terminated or truncated
 
             current_episode_reward += float(reward) # 记录奖励
+
+            # 【核心修改】获取 Step 之后的新状态描述
+            next_state_desc = agent.obs_translator.translate(observation)
+
+            # 【核心改装点】将完整的单步 Transition 喂给 agent 记录成历史
+            agent.record_transition(current_state_desc, action_val, float(reward), next_state_desc)
             
             # 记录数据用于后续热启动训练
             observations.append(observation)
@@ -201,10 +223,10 @@ if __name__ == "__main__":
         "all_episode_returns": episode_returns,
         "timestamp": datetime.now().strftime("%Y%m%d%H%M%S")
     }
-    with open("data/mimo_stats.json", "w") as f:
+    with open("data/deepseek_stats.json", "w") as f:
         json.dump(stats, f, indent=4)
-    print(f"\n>>> MIMO 平均奖励: {avg_reward}")
-    print(">>> 统计结果已保存至 data/mimo_stats.json")
+    print(f"\n>>> deepseek 平均奖励: {avg_reward}")
+    print(">>> 统计结果已保存至 data/deepseek_stats.json")
 
     dataset = d3rlpy.dataset.MDPDataset(
         observations=np.array(observations),
