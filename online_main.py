@@ -1,6 +1,5 @@
 import os
 
-# 告诉 OpenMP 运行时忽略重复初始化错误
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 
 import gymnasium as gym
@@ -13,7 +12,6 @@ from datetime import datetime
 from d3rlpy.metrics import EnvironmentEvaluator
 
 from pretrain_from_llm import get_new_dataset, get_llm_data_paths
-
 
 
 class OneHotWrapper(gym.ObservationWrapper):
@@ -40,42 +38,12 @@ def evaluate_qlearning_with_environment(
     n_trials: int = 10,
     epsilon: float = 0.0,
 ) -> float:
-    """
-    From d3rlpy.metrics.EnvironmentEvaluator
-    Modified because the original code bugged out on CliffWalking-v0. The episode never end.
-
-    Returns average environment score.
-
-    .. code-block:: python
-
-        import gym
-
-        from d3rlpy.algos import DQN
-        from d3rlpy.metrics.utility import evaluate_with_environment
-
-        env = gym.make('CartPole-v0')
-
-        cql = CQL()
-
-        mean_episode_return = evaluate_with_environment(cql, env)
-
-
-    Args:
-        alg: algorithm object.
-        env: gym-styled environment.
-        n_trials: the number of trials.
-        epsilon: noise factor for epsilon-greedy policy.
-
-    Returns:
-        average score.
-    """
     episode_rewards = []
     for _ in range(n_trials):
         observation, _ = env.reset()
         episode_reward = 0.0
         count = 0
         while True:
-            # take action
             if np.random.random() < epsilon:
                 action = env.action_space.sample()
             else:
@@ -100,64 +68,67 @@ def evaluate_qlearning_with_environment(
     return float(np.mean(episode_rewards))
 
 
-def online_training(env, eval_env, hyperparams, explorer=None, model=None):
-    # Determine the algorithm based on the action space
-    if isinstance(env.action_space, gym.spaces.Box):  # Continuous action space
-        algo_config = d3rlpy.algos.SACConfig(
+def create_algo_config(env, hyperparams):
+    if isinstance(env.action_space, gym.spaces.Box):
+        return d3rlpy.algos.SACConfig(
             batch_size=hyperparams["batch_size"],
             gamma=hyperparams["gamma"],
-        )
-    else:  # Discrete action space
-        algo_config = d3rlpy.algos.DoubleDQNConfig(
-            batch_size=hyperparams["batch_size"],
-            learning_rate=hyperparams["learning_rate"],
-            gamma=hyperparams["gamma"],
-            target_update_interval=hyperparams["target_update_interval"],
         )
 
-    # Load model with proper validation
-    if hyperparams["model_path"]:
-        dqn = d3rlpy.load_learnable(hyperparams["model_path"])
-    elif model:
-        dqn = model
-    else:
+    return d3rlpy.algos.DoubleDQNConfig(
+        batch_size=hyperparams["batch_size"],
+        learning_rate=hyperparams["learning_rate"],
+        gamma=hyperparams["gamma"],
+        target_update_interval=hyperparams["target_update_interval"],
+    )
+
+
+def clone_model(model_path, model):
+    if model_path:
+        return d3rlpy.load_learnable(model_path)
+    if model is not None:
+        return pickle.loads(pickle.dumps(model))
+    return None
+
+
+def evaluate_algo(dqn, env, eval_env, hyperparams):
+    if hyperparams["env"] == "CliffWalking-v0":
+        return evaluate_qlearning_with_environment(
+            dqn, eval_env, hyperparams["max_episode_len"]
+        )
+    env_evaluator = EnvironmentEvaluator(env, n_trials=1)
+    return env_evaluator(dqn, dataset=None)
+
+
+def online_training(env, eval_env, hyperparams, explorer=None, model=None):
+    algo_config = create_algo_config(env, hyperparams)
+
+    dqn = clone_model(hyperparams.get("model_path"), model)
+    if dqn is None:
         dqn = algo_config.create(device=hyperparams["gpu"])
 
-    # Initialize empty FIFO buffer
     buffer = d3rlpy.dataset.ReplayBuffer(
         buffer=d3rlpy.dataset.FIFOBuffer(limit=hyperparams["buffer_size"]),
         env=env,
     )
 
     n_pretrain_eps = hyperparams["n_pretrain_eps"]
-    # Load and merge offline data with type-checking
-    if hyperparams["data_path"]:
-        try:
-            # Load dataset with proper validation
-            with open(hyperparams["data_path"], "rb") as f:
-                dataset = pickle.load(f)
-            dataset_new = get_new_dataset(dataset, n_pretrain_eps)
+    if hyperparams.get("data_path"):
+        with open(hyperparams["data_path"], "rb") as file:
+            dataset = pickle.load(file)
+        dataset_new = get_new_dataset(dataset, n_pretrain_eps)
+        for episode in dataset_new.episodes:
+            buffer.append_episode(episode)
+            n_pretrain_eps -= 1
+            if n_pretrain_eps <= 0:
+                break
 
-            # Append episodes with transition validation
-            for episode in dataset_new.episodes:
-                if len(episode) > 0 and hasattr(episode, "rewards"):
-                    buffer.append_episode(episode)
-                    n_pretrain_eps -= 1
-                else:
-                    print(f"Skipping invalid episode: {episode}")
-                if n_pretrain_eps <= 0:
-                    break
-        except Exception as e:
-            print(f"Error loading dataset: {str(e)}")
-
-    # Configure training with safety checks
     if buffer.transition_count == 0:
         print("Empty buffer (just Online training)!")
 
     rewards = []
     timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
     for _ in trange(n_pretrain_eps + hyperparams["n_online_eps"]):
-        # Ensure we have enough transitions in buffer before training
         dqn.fit_online(
             env=env,
             buffer=buffer,
@@ -165,50 +136,83 @@ def online_training(env, eval_env, hyperparams, explorer=None, model=None):
             n_steps=hyperparams["max_episode_len"],
             experiment_name=f"{timestamp}_online_training",
         )
-        if hyperparams["env"] == "CliffWalking-v0":
-            r = evaluate_qlearning_with_environment(
-                dqn, eval_env, hyperparams["max_episode_len"]
-            )
-        else:
-            env_evaluator = EnvironmentEvaluator(env, n_trials=1)
-            r = env_evaluator(dqn, dataset=None)
-        rewards.append(r)
+        rewards.append(evaluate_algo(dqn, env, eval_env, hyperparams))
     return rewards
+
+
+def make_envs(env_id):
+    if isinstance(gym.make(env_id).observation_space, gym.spaces.Discrete):
+        return OneHotWrapper(gym.make(env_id)), OneHotWrapper(gym.make(env_id))
+    return gym.make(env_id), gym.make(env_id)
+
+
+def seed_everything(env, eval_env, seed):
+    d3rlpy.seed(seed)
+    d3rlpy.envs.seed_env(env, seed)
+    d3rlpy.envs.seed_env(eval_env, seed)
+    np.random.seed(seed)
+
+
+def load_pretrained_models(hyperparams, suffix):
+    models = {}
+    for n_steps in (1000, 3000):
+        model_path = (
+            f'models/{hyperparams["env"].split("-")[0]}_ddqn_pretrain_7b_'
+            f'{n_steps}_steps_{hyperparams["n_pretrain_eps"]}{suffix}.pkl'
+        )
+        if not os.path.exists(model_path):
+            print(f"Pretrained model not found, skipping: {model_path}")
+            continue
+        with open(model_path, "rb") as file:
+            models[n_steps] = pickle.load(file)
+    return models
+
+
+def load_llm_returns(data_path, n_eps):
+    with open(data_path, "rb") as file:
+        dataset = pickle.load(file)
+
+    returns = []
+    for episode in dataset.episodes[:n_eps]:
+        if hasattr(episode, "compute_return"):
+            returns.append(float(episode.compute_return()))
+        else:
+            returns.append(float(np.sum(episode.rewards)))
+    return returns
 
 
 if __name__ == "__main__":
     hyperparams = {
-        "env": "Pendulum-v1",  # "CartPole-v0", "MountainCar-v0", "FrozenLake-v1", Pendulum-v1, "CliffWalking-v0", "RepresentedPong-v0"
+        "env": "Pendulum-v1",
         "seed": 42069,
-        "n_episodes": 20,  # 5000,
-        "max_episode_len": 200,  # Around 10h per 100k steps in Leviathan server
-        "eps": 0.1,  # epsilon for exploration
-        "n_exp": 1,
+        "n_episodes": 200,
+        "max_episode_len": 200,
+        "eps": 0.1,
+        "n_exp": 5,
         "n_pretrain_eps": 5,
-        "n_online_eps": 200,  # 10-290 for mountainCar, 30-120 for CartPole, 30-120 for FrozenLake, 30-570 for Pendulum
-        "gpu": False,  # True if use GPU to train with d3rlpy
-        "buffer_size": 100000,  # Test with 100k, 200k, 500k. 1M might be too much
-        "data_path": "data\Pendulum_deepseek-v4-pro_Neps_5_20260610221028.pkl",  #'data/CartPole_Qwen2.5-7B-Instruct_Neps_10_20250406040150.pkl',
-        "model_path": "d3rlpy_logs\SAC_20260611091700\model_5000.d3",  #'d3rlpy_loss/DoubleDQN_online_20250331153346/model_600000.d3',
-        "batch_size": 256,  # Test smaller batch size: 32, 64. May be noisier
-        "learning_rate": 3e-4,
+        "n_online_eps": 195,
+        "gpu": True,
+        "buffer_size": 100000,
+        "data_path": None,
+        "model_path": None,
+        "batch_size": 256,
+        "learning_rate": 5e-5,
         "gamma": 0.99,
-        "target_update_interval": 1000,  # Test with 1k, 2k, 5k
+        "target_update_interval": 1000,
     }
+    assert (
+        hyperparams["n_episodes"]
+        == hyperparams["n_pretrain_eps"] + hyperparams["n_online_eps"]
+    ), "Check n_episodes=n_pretrain_eps+n_online_eps"
 
-    # d3rlpy supports both Gym and Gymnasium
+    env, eval_env = make_envs(hyperparams["env"])
+    seed_everything(env, eval_env, hyperparams["seed"])
 
-    env = gym.make(hyperparams["env"])
-    eval_env = gym.make(hyperparams["env"])
-    # fix seed
-    d3rlpy.seed(hyperparams["seed"])
-    d3rlpy.envs.seed_env(env, hyperparams["seed"])
-    d3rlpy.envs.seed_env(eval_env, hyperparams["seed"])
-    np.random.seed(hyperparams["seed"])
+    explorer = None
+    if not isinstance(env.action_space, gym.spaces.Box):
+        explorer = d3rlpy.algos.ConstantEpsilonGreedy(hyperparams["eps"])
 
-    # setup explorers
-    explorer = d3rlpy.algos.ConstantEpsilonGreedy(hyperparams["eps"])
-    path_7b = get_llm_data_paths(hyperparams["env"])
+    path_7b, _ = get_llm_data_paths(hyperparams["env"])
     suffix = ""
     if "SFT" in path_7b:
         suffix = "SFT"
@@ -216,25 +220,75 @@ if __name__ == "__main__":
         suffix = "DS"
 
     cache = {}
+    llm_returns = load_llm_returns(path_7b, hyperparams["n_pretrain_eps"])
+    pretrained_models = load_pretrained_models(hyperparams, suffix)
 
-    # 1. 运行 LORO (加载昨晚的 SAC 预训练模型)
-    print(">>> 启动 LORO 在线实验")
-    
+    tmp_n_pretrain_eps = hyperparams["n_pretrain_eps"]
+    pretrained_params = {
+        **hyperparams,
+        "data_path": None,
+        "model_path": None,
+        "n_pretrain_eps": 0,
+        "n_online_eps": hyperparams["n_episodes"],
+    }
+    for n_steps, pretrained_model in pretrained_models.items():
+        for i in range(hyperparams["n_exp"]):
+            seed_everything(env, eval_env, hyperparams["seed"] + i)
+            cache[f"pretrain_7b_{n_steps}_{i}"] = online_training(
+                env,
+                eval_env,
+                pretrained_params,
+                explorer,
+                pretrained_model,
+            )
 
-    cache["loro"] = online_training(env, eval_env, hyperparams, explorer)
+    online_params = {
+        **hyperparams,
+        "data_path": None,
+        "model_path": None,
+        "n_pretrain_eps": 0,
+        "n_online_eps": hyperparams["n_episodes"],
+    }
+    for i in range(hyperparams["n_exp"]):
+        seed_everything(env, eval_env, hyperparams["seed"] + i)
+        cache[f"online_{i}"] = online_training(env, eval_env, online_params, explorer)
 
-    # 2. 运行 On-policy (从零开始对比)
-    print(">>> 启动 On-policy 对比组")
-    hyperparams["model_path"] = None # 清空预训练模型路径
-    hyperparams["data_path"] = None  # 清空离线数据路径
-    hyperparams["n_pretrain_eps"] = 0
+    finetune_params = {
+        **hyperparams,
+        "data_path": path_7b,
+        "model_path": None,
+        "n_pretrain_eps": tmp_n_pretrain_eps,
+        "n_online_eps": hyperparams["n_episodes"] - tmp_n_pretrain_eps,
+    }
+    for i in range(hyperparams["n_exp"]):
+        seed_everything(env, eval_env, hyperparams["seed"] + i)
+        cache[f"finetune_7b_{i}"] = online_training(
+            env,
+            eval_env,
+            finetune_params,
+            explorer,
+        )
 
+    # Compatibility aliases for the existing plotting script.
+    preferred_loro_key = "finetune_7b"
+    fallback_loro_key = "pretrain_7b_1000"
+    for i in range(hyperparams["n_exp"]):
+        if f"{preferred_loro_key}_{i}" in cache:
+            cache[f"loro_{i}"] = llm_returns + cache[f"{preferred_loro_key}_{i}"]
+        else:
+            cache[f"loro_{i}"] = cache[f"{fallback_loro_key}_{i}"]
+        cache[f"on_policy_{i}"] = cache[f"online_{i}"]
 
-    cache["on_policy"] = online_training(env, eval_env, hyperparams, explorer)
-    
-
-    # 3. 保存结果
-    output_file = f'data/fast_results_{hyperparams["env"]}.pkl'
-    with open(output_file, "wb") as file:
+    official_output = (
+        f'data/cache_{hyperparams["env"].split("-")[0]}_'
+        f'Neps_{hyperparams["n_pretrain_eps"]}{suffix}.pkl'
+    )
+    with open(official_output, "wb") as file:
         pickle.dump(cache, file)
-    print(f"任务完成！结果已保存至: {output_file}")
+
+    fast_output = f'data/fast_results_{hyperparams["env"]}.pkl'
+    with open(fast_output, "wb") as file:
+        pickle.dump(cache, file)
+
+    print(f"Saved official-style cache to: {official_output}")
+    print(f"Saved plotting cache to: {fast_output}")
