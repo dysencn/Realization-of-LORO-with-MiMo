@@ -185,11 +185,11 @@ if __name__ == "__main__":
         "eps": 0.1,  # epsilon for exploration
         "n_exp": 1,
         "n_pretrain_eps": 5,
-        "n_online_eps": 50,  # 10-290 for mountainCar, 30-120 for CartPole, 30-120 for FrozenLake, 30-570 for Pendulum
+        "n_online_eps": 200,  # 10-290 for mountainCar, 30-120 for CartPole, 30-120 for FrozenLake, 30-570 for Pendulum
         "gpu": False,  # True if use GPU to train with d3rlpy
         "buffer_size": 100000,  # Test with 100k, 200k, 500k. 1M might be too much
-        "data_path": "data\Pendulum_MIMO-V2-Flash-API_Neps_5_20260423211338.pkl",  #'data/CartPole_Qwen2.5-7B-Instruct_Neps_10_20250406040150.pkl',
-        "model_path": "d3rlpy_logs\SAC_20260423232335\model_2000.d3",  #'d3rlpy_loss/DoubleDQN_online_20250331153346/model_600000.d3',
+        "data_path": "data\Pendulum_deepseek-v4-pro_Neps_5_20260610221028.pkl",  #'data/CartPole_Qwen2.5-7B-Instruct_Neps_10_20250406040150.pkl',
+        "model_path": "d3rlpy_logs\SAC_20260611091700\model_5000.d3",  #'d3rlpy_loss/DoubleDQN_online_20250331153346/model_600000.d3',
         "batch_size": 256,  # Test smaller batch size: 32, 64. May be noisier
         "learning_rate": 3e-4,
         "gamma": 0.99,
@@ -219,13 +219,19 @@ if __name__ == "__main__":
 
     # 1. 运行 LORO (加载昨晚的 SAC 预训练模型)
     print(">>> 启动 LORO 在线实验")
+    
+
     cache["loro"] = online_training(env, eval_env, hyperparams, explorer)
 
     # 2. 运行 On-policy (从零开始对比)
     print(">>> 启动 On-policy 对比组")
     hyperparams["model_path"] = None # 清空预训练模型路径
     hyperparams["data_path"] = None  # 清空离线数据路径
+    hyperparams["n_pretrain_eps"] = 0
+
+
     cache["on_policy"] = online_training(env, eval_env, hyperparams, explorer)
+    
 
     # 3. 保存结果
     output_file = f'data/fast_results_{hyperparams["env"]}.pkl'

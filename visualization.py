@@ -12,20 +12,20 @@ except FileNotFoundError:
     print("错误：未找到 online 训练数据，请先运行 online_main.py")
     exit()
 
-# 加载 MIMO 基准分 (从你刚刚跑完的 llm_main.py 生成)
+# 加载 deepseek 基准分 (从你刚刚跑完的 llm_main.py 生成)
 try:
-    with open('data/mimo_stats.json', 'r') as f:
+    with open('data/deepseek_stats.json', 'r') as f:
         mimo_data = json.load(f)
     mimo_baseline = mimo_data["average_reward"]
 except FileNotFoundError:
-    print("警告：未找到 mimo_stats.json，将不显示 MIMO 基准线")
+    print("警告：未找到 deepseek_stats.json，将不显示 deepseek 基准线")
     mimo_baseline = None
 
 # ----------------- 2. 现场运行 Random 策略 -----------------
 print("正在采集 Random 随机基准数据...")
 env = gym.make("Pendulum-v1")
 random_returns = []
-for _ in range(10): # 跑10局取平均
+for _ in range(200): # 跑10局取平均
     obs, _ = env.reset()
     ep_ret = 0
     for _ in range(200): # 对应 Pendulum 的 max_steps
@@ -53,10 +53,10 @@ for label, rewards in online_results.items():
     plt.plot(x, y, label=f'{label.upper()} (Online RL)', 
              color=colors.get(label), linewidth=2.5)
 
-# 绘制 MIMO 基准线 (红色虚线)
+# 绘制 deepseek 基准线 (红色虚线)
 if mimo_baseline is not None:
     plt.axhline(y=mimo_baseline, color='red', linestyle='--', 
-                label=f'MIMO Baseline ({mimo_baseline:.1f})', alpha=0.8)
+                label=f'deepseek Baseline ({mimo_baseline:.1f})', alpha=0.8)
 
 # 绘制 Random 基准线 (灰色点线)
 plt.axhline(y=random_baseline, color='gray', linestyle=':', 

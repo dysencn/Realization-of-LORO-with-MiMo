@@ -10,7 +10,7 @@ import pickle
 def get_llm_data_paths(env):
     env_name = env.split("-")[0]
     if env_name == "Pendulum":
-        path_7b = f"data\Pendulum_MIMO-V2-Flash-API_Neps_5_20260423211338.pkl"
+        path_7b = f"data\Pendulum_deepseek-v4-pro_Neps_5_20260610221028.pkl"
 
     return path_7b
 
@@ -23,7 +23,7 @@ hyperparams = {
     "n_exp": 5,
     "n_pretrain_eps": 5,
     "n_online_eps": 140,
-    "gpu": False,  # True if use GPU to train with d3rlpy
+    "gpu": True,  # True if use GPU to train with d3rlpy
     "buffer_size": 100000,  # Test with 100k, 200k, 500k. 1M might be too much
     "data_path": None,  #'data/CartPole_Qwen2.5-7B-Instruct_Neps_10_20250406040150.pkl',
     "model_path": None,  #'d3rlpy_loss/DoubleDQN_online_20250331153346/model_600000.d3',
@@ -31,8 +31,8 @@ hyperparams = {
     "learning_rate": 5e-5,
     "gamma": 0.99,
     "target_update_interval": 1000,  # Test with 1k, 2k, 5k
-    "n_steps_per_epoch": 200,
-    "n_pretrain_steps": 2000,
+    "n_steps_per_epoch": 500,
+    "n_pretrain_steps": 5000,
 }
 
 
